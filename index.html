@@ -2201,8 +2201,13 @@
   function renderCustomerList() {
     const host=document.getElementById('labor-customer-list');
     if(!host) return;
-    const names=['فحص عام','فحص كهرباء شامل','فحص بطارية','فحص كنترول','إصلاح أسلاك وتوصيلات','تغيير ضفيرة كاملة','تغيير شاشة','تغيير دواسة السرعة','تغيير كنترول','فك وتركيب بطارية','تغيير BMS','تغيير موتور كامل','تغيير إطار أمامي','تغيير إطار خلفي','تغيير تيل فرامل','صيانة فرامل','تنفيس دورة الزيت','تغيير مساعدين','صيانة دورية','صيانة شاملة'];
-    const rows=names.map(name=>{const s=allServices.find(x=>x.name===name);return s?`<tr><td>${esc(name)}</td><td>${money(Math.min(s.A,s.B,s.C))}</td></tr>`:''}).join('');
+    // Customer-facing list includes the full approved catalog (scope: all).
+    const rows=laborCatalog.map(([category, services]) => {
+      const items=services.map(service =>
+        `<tr><td>${esc(service[0])}</td><td>${money(Math.min(service[1],service[2],service[3]))}</td></tr>`
+      ).join('');
+      return `<tr class="labor-customer-category"><th colspan="2">${esc(category)}</th></tr>${items}`;
+    }).join('');
     host.innerHTML=`<div class="labor-scroll"><table class="labor-table"><thead><tr><th>الخدمة</th><th>السعر يبدأ من</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
@@ -2231,6 +2236,661 @@
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',init); else init();
+})();
+
+</script>
+
+<script>
+/* ================================================================
+   I RIDE BIKE STORE – VPC-D1 APPEND-ONLY PERMISSIONS & INVENTORY ADDON
+   This block is intentionally isolated and appended after the existing code.
+   ================================================================ */
+(function () {
+  'use strict';
+
+  const VPC_PERMISSION_DEFS = [
+    ['reception', 'استقبال العملاء وإنشاء أوامر العمل'],
+    ['ordersView', 'عرض أوامر العمل وطباعة الإيصالات'],
+    ['inventoryView', 'عرض المخزون'],
+    ['inventoryAdd', 'إضافة أصناف جديدة للمخزون'],
+    ['inventoryReceive', 'تسجيل الكميات الواردة'],
+    ['inventoryIssue', 'صرف قطع الغيار يدويًا']
+  ];
+
+  const VPC_PERMISSION_KEYS = VPC_PERMISSION_DEFS.map(x => x[0]);
+  const vpcEsc = value => String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+
+  // Keep stock movement records in the existing database object.
+  if (!Array.isArray(db.movements)) db.movements = [];
+  const vpcOriginalApplyParsedData = applyParsedData;
+  applyParsedData = function (parsed) {
+    vpcOriginalApplyParsedData(parsed);
+    db.movements = parsed && Array.isArray(parsed.movements) ? parsed.movements : [];
+    if (typeof renderStockMovementHistory === 'function') renderStockMovementHistory();
+  };
+
+  function vpcCurrentUserRecord() {
+    return currentUser ? (db.users || []).find(u => u.id === currentUser.id) || currentUser : null;
+  }
+
+  // The owner/engineer always has full access. Staff permissions are assigned individually.
+  isOwner = function () {
+    return !!currentUser && currentUser.role === 'owner';
+  };
+
+  window.hasPermission = function (permission) {
+    if (isOwner()) return true;
+    const user = vpcCurrentUserRecord();
+    return !!(user && user.active !== false && user.permissions && user.permissions[permission] === true);
+  };
+
+  function vpcCanOpenInventory() {
+    return isOwner() || ['inventoryView', 'inventoryAdd', 'inventoryReceive', 'inventoryIssue'].some(window.hasPermission);
+  }
+
+  function vpcCanOpenTab(tab) {
+    if (isOwner() || tab === 'dashboard') return true;
+    if (tab === 'reception') return window.hasPermission('reception');
+    if (tab === 'orders') return window.hasPermission('ordersView') || window.hasPermission('reception');
+    if (tab === 'parts') return vpcCanOpenInventory();
+    if (tab === 'labor') return isOwner();
+    return false;
+  }
+
+  const vpcOriginalSwitchTab = switchTab;
+  switchTab = function (tabName) {
+    if (!vpcCanOpenTab(tabName)) {
+      showToast('ليس لديك صلاحية لفتح هذا القسم. اطلب من مدير النظام تفعيلها.', true);
+      return;
+    }
+    vpcOriginalSwitchTab(tabName);
+    vpcApplyAccessUI();
+  };
+
+  function vpcApplyAccessUI() {
+    if (!currentUser) return;
+    document.body.classList.toggle('is-owner', isOwner());
+    document.querySelectorAll('nav.bottom-nav .nav-btn').forEach(button => {
+      const tab = button.getAttribute('data-tab');
+      button.style.display = vpcCanOpenTab(tab) ? '' : 'none';
+    });
+
+    const receptionShortcut = document.querySelector('#sec-dashboard .card-header button');
+    if (receptionShortcut) receptionShortcut.style.display = vpcCanOpenTab('reception') ? '' : 'none';
+
+    const receptionPartBox = document.getElementById('rec-part-select');
+    if (receptionPartBox) {
+      const partPanel = receptionPartBox.closest('.form-group');
+      if (partPanel) partPanel.style.display = isOwner() ? '' : 'none';
+    }
+
+    const techInput = document.getElementById('rec-tech');
+    if (techInput) {
+      techInput.value = 'eng. mohamed';
+      techInput.readOnly = true;
+      techInput.title = 'المهندس المسؤول عن الفحص والصيانة';
+    }
+
+    const partAddButton = document.querySelector('#sec-parts .card-header button');
+    if (partAddButton) partAddButton.style.display = (isOwner() || window.hasPermission('inventoryAdd')) ? 'inline-flex' : 'none';
+
+    const receptionLabor = document.getElementById('rec-labor-cost');
+    if (receptionLabor && receptionLabor.closest('.form-group')) {
+      receptionLabor.closest('.form-group').style.display = isOwner() ? '' : 'none';
+      if (!isOwner()) receptionLabor.value = '0';
+    }
+
+    const dashboardOrders = document.getElementById('dashboard-recent-orders');
+    if (dashboardOrders && dashboardOrders.closest('.card')) {
+      dashboardOrders.closest('.card').style.display = (isOwner() || window.hasPermission('ordersView') || window.hasPermission('reception')) ? '' : 'none';
+    }
+
+    const settingsTab = document.querySelector('.nav-btn[data-tab="settings"]');
+    if (settingsTab) settingsTab.style.display = isOwner() ? '' : 'none';
+
+    if (!vpcCanOpenTab(document.querySelector('.section.active')?.id?.replace('sec-', '') || 'dashboard')) {
+      vpcOriginalSwitchTab('dashboard');
+    }
+  }
+
+  // Staff accounts are always staff accounts; no employee can grant themselves engineer/owner access.
+  addUserAccount = function () {
+    if (!isOwner()) return;
+    const name = document.getElementById('new-staff-name').value.trim();
+    const pin = document.getElementById('new-staff-pin').value.trim();
+    if (!name || !pin || pin.length < 4) {
+      showToast('يرجى إدخال اسم الموظف وكود دخول من 4 أرقام/حروف على الأقل!', true);
+      return;
+    }
+    if ((db.users || []).some(u => u.name.trim().toLowerCase() === name.toLowerCase())) {
+      showToast('يوجد حساب بنفس اسم الموظف بالفعل.', true);
+      return;
+    }
+    db.users.push({
+      id: 'usr-' + Date.now(), name, pin, role: 'staff', active: true,
+      permissions: Object.fromEntries(VPC_PERMISSION_KEYS.map(key => [key, false]))
+    });
+    document.getElementById('new-staff-name').value = '';
+    document.getElementById('new-staff-pin').value = '';
+    addLog(`إضافة حساب موظف جديد: ${name}`);
+    saveDB();
+    showToast(`تم إنشاء حساب ${name}. عيّن صلاحياته من قائمة الموظفين.`);
+  };
+
+  window.vpcSetPermission = function (userId, permission, allowed) {
+    if (!isOwner() || !VPC_PERMISSION_KEYS.includes(permission)) return;
+    const user = (db.users || []).find(u => u.id === userId);
+    if (!user || user.role === 'owner') return;
+    if (!user.permissions || typeof user.permissions !== 'object') user.permissions = {};
+    user.permissions[permission] = !!allowed;
+    addLog(`${allowed ? 'تفعيل' : 'إيقاف'} صلاحية (${permission}) للموظف ${user.name}`);
+    saveDB();
+    showToast('تم تحديث صلاحيات الموظف');
+  };
+
+  renderUsersList = function () {
+    if (!isOwner()) return;
+    const box = document.getElementById('users-list');
+    if (!box) return;
+    box.innerHTML = (db.users || []).map(user => {
+      const isMainOwner = user.role === 'owner';
+      const permissionRows = VPC_PERMISSION_DEFS.map(([key, label]) => `
+        <label style="display:flex;align-items:center;gap:8px;margin:7px 0;color:var(--text-main);font-size:12px;">
+          <input type="checkbox" style="width:auto;" ${user.permissions && user.permissions[key] ? 'checked' : ''}
+            ${isMainOwner ? 'checked disabled' : ''}
+            onchange="vpcSetPermission('${vpcEsc(user.id)}','${key}',this.checked)" />
+          ${label}
+        </label>`).join('');
+      return `
+        <div class="item-card" style="margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div>
+              <strong>${vpcEsc(user.name)}</strong>
+              <span class="badge ${isMainOwner ? 'badge-done' : 'badge-progress'}">${isMainOwner ? 'المهندس المسؤول – صلاحيات كاملة' : 'موظف'}</span>
+              ${user.active === false ? '<span class="badge badge-low">موقوف</span>' : ''}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-secondary btn-sm" onclick="changeUserPin('${vpcEsc(user.id)}')">تغيير كود الدخول</button>
+              ${user.id !== currentUser.id ? `
+                <button class="btn btn-secondary btn-sm" onclick="toggleUserActive('${vpcEsc(user.id)}')">${user.active === false ? 'تفعيل' : 'إيقاف'}</button>
+                <button class="btn btn-danger btn-sm" onclick="deleteUserAccount('${vpcEsc(user.id)}')">حذف الحساب</button>` : ''}
+            </div>
+          </div>
+          <div style="margin-top:10px;padding:10px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-input);">
+            <strong style="font-size:12px;color:var(--teal);">تحديد صلاحيات هذا الحساب</strong>
+            ${permissionRows}
+            ${isMainOwner ? '<small style="color:var(--text-muted);">حساب المهندس المسؤول لا يمكن تقليل صلاحياته من هذه الشاشة.</small>' : ''}
+          </div>
+        </div>`;
+    }).join('');
+  };
+
+  // Reception employees can open customer records, but only the engineer can diagnose, select installed parts or edit technical work.
+  const vpcOriginalCreateWorkOrder = createWorkOrder;
+  createWorkOrder = function () {
+    if (!isOwner() && !window.hasPermission('reception')) {
+      showToast('ليس لديك صلاحية استقبال العملاء أو إنشاء أوامر العمل.', true);
+      return;
+    }
+    const selectedParts = isOwner() ? JSON.parse(JSON.stringify(receptionParts || [])) : [];
+    if (!isOwner()) receptionParts = [];
+    const oldCount = db.orders.length;
+    if (!isOwner()) document.getElementById('rec-labor-cost').value = '0';
+    vpcOriginalCreateWorkOrder();
+    if (db.orders.length > oldCount) {
+      const createdOrder = db.orders[0];
+      selectedParts.forEach(item => {
+        recordStockMovement(item.partId, 'issue', item.qty, `صرف قطع مركبة لأمر العمل ${createdOrder.orderNumber}`, createdOrder.orderNumber);
+      });
+      if (selectedParts.length) saveDB();
+    }
+  };
+
+  addPartToReception = function () {
+    if (!isOwner()) {
+      showToast('إضافة قطع مركبة لأمر الصيانة من اختصاص المهندس المسؤول فقط.', true);
+      return;
+    }
+    const partId = document.getElementById('rec-part-select').value;
+    const qty = parseInt(document.getElementById('rec-part-qty').value, 10) || 1;
+    const part = db.parts.find(p => p.id === partId);
+    if (!part || qty < 1 || part.qty < qty) {
+      showToast('الكمية المطلوبة غير متوفرة في المخزون.', true);
+      return;
+    }
+    const existing = receptionParts.find(x => x.partId === partId);
+    if (existing) existing.qty += qty;
+    else receptionParts.push({ partId: part.id, name: part.name, sku: part.sku, qty, price: Number(part.price) || 0 });
+    renderReceptionSelectedParts();
+    updateReceptionTotalPreview();
+  };
+
+  updateOrderStatus = function (id, newStatus) {
+    if (!isOwner()) {
+      showToast('تحديث الحالة الفنية لأمر العمل من اختصاص المهندس المسؤول فقط.', true);
+      return;
+    }
+    const order = db.orders.find(o => o.id === id);
+    if (!order) return;
+    order.status = newStatus;
+    addLog(`تغيير حالة ${order.orderNumber} إلى (${newStatus})`);
+    saveDB();
+    showToast('تم تحديث حالة أمر العمل');
+  };
+
+  const vpcOriginalOpenEditOrderModal = openEditOrderModal;
+  openEditOrderModal = function (id) {
+    if (!isOwner()) {
+      showToast('الفحص والتشخيص وتقرير الصيانة متاح للمهندس المسؤول فقط.', true);
+      return;
+    }
+    vpcOriginalOpenEditOrderModal(id);
+  };
+
+  const vpcOriginalAddPartToExistingOrder = addPartToExistingOrder;
+  addPartToExistingOrder = function () {
+    if (!isOwner()) {
+      showToast('صرف وتركيب قطع الغيار داخل أمر الصيانة من اختصاص المهندس المسؤول.', true);
+      return;
+    }
+    const partId = document.getElementById('edit-part-select').value;
+    const qty = parseInt(document.getElementById('edit-part-qty').value, 10) || 1;
+    const part = db.parts.find(p => p.id === partId);
+    const before = part ? part.qty : 0;
+    vpcOriginalAddPartToExistingOrder();
+    if (part && part.qty < before) {
+      const order = db.orders.find(o => o.id === document.getElementById('edit-order-id').value);
+      recordStockMovement(part.id, 'issue', before - part.qty, `صرف وتركيب في أمر العمل ${order ? order.orderNumber : ''}`, order ? order.orderNumber : '');
+      saveDB();
+    }
+  };
+
+  const vpcOriginalRemovePartFromExistingOrder = removePartFromExistingOrder;
+  removePartFromExistingOrder = function (partId) {
+    if (!isOwner()) return;
+    const part = db.parts.find(p => p.id === partId);
+    const before = part ? part.qty : 0;
+    const installed = (editingOrderTempParts || []).find(p => p.partId === partId);
+    vpcOriginalRemovePartFromExistingOrder(partId);
+    if (part && installed && part.qty > before) {
+      recordStockMovement(part.id, 'return', part.qty - before, 'إرجاع قطعة من أمر صيانة إلى المخزون');
+      saveDB();
+    }
+  };
+
+  saveOrderEdits = function () {
+    if (!isOwner()) {
+      showToast('حفظ تقرير الفحص وأعمال الصيانة من اختصاص المهندس المسؤول فقط.', true);
+      return;
+    }
+    const id = document.getElementById('edit-order-id').value;
+    const order = db.orders.find(o => o.id === id);
+    if (!order) return;
+    order.takenParts = document.getElementById('edit-taken-parts').value.trim();
+    order.requestedParts = document.getElementById('edit-requested-parts').value.trim();
+    order.techNotes = document.getElementById('edit-tech-notes').value.trim();
+    order.laborCost = parseFloat(document.getElementById('edit-labor-cost').value) || 0;
+    order.installedParts = [...editingOrderTempParts];
+    order.cost = calcOrderTotal(order);
+    addLog(`تحديث تقرير الفحص والأعمال الفنية لأمر ${order.orderNumber} بواسطة المهندس المسؤول`);
+    saveDB();
+    closeEditOrderModal();
+    showToast('تم حفظ تحديثات أمر العمل');
+  };
+
+  // Inventory movement ledger: every receipt/issue is tied to a signed-in user and a mandatory reason.
+  window.recordStockMovement = function (partId, type, qty, reason, orderNumber) {
+    const part = (db.parts || []).find(p => p.id === partId);
+    const amount = Math.floor(Number(qty));
+    if (!part || !Number.isFinite(amount) || amount < 1) return false;
+    const movement = {
+      id: 'mov-' + Date.now() + '-' + db.movements.length,
+      partId: part.id,
+      partName: part.name,
+      type,
+      qty: amount,
+      reason: String(reason || '').trim(),
+      orderNumber: orderNumber || '',
+      user: currentUser ? currentUser.name : 'غير معروف',
+      userId: currentUser ? currentUser.id : '',
+      time: new Date().toLocaleString('ar-EG')
+    };
+    db.movements.unshift(movement);
+    if (db.movements.length > 500) db.movements.length = 500;
+    addLog(`حركة مخزون (${type}) – ${part.name} ×${amount} – السبب: ${movement.reason}`);
+    return true;
+  };
+
+  function vpcEnsureStockModal() {
+    if (document.getElementById('vpc-stock-move-modal')) return;
+    const modal = document.createElement('div');
+    modal.id = 'vpc-stock-move-modal';
+    modal.className = 'modal-backdrop';
+    modal.innerHTML = `
+      <div class="modal-box">
+        <div class="card-header"><h2 id="vpc-stock-move-title">حركة مخزون</h2><button class="btn btn-secondary btn-sm" onclick="vpcCloseStockMove()">✕</button></div>
+        <input type="hidden" id="vpc-stock-part-id" />
+        <input type="hidden" id="vpc-stock-move-type" />
+        <div class="form-group"><label>القطعة</label><input id="vpc-stock-part-name" readonly /></div>
+        <div class="form-group"><label>الكمية *</label><input type="number" id="vpc-stock-qty" min="1" step="1" value="1" /></div>
+        <div class="form-group"><label>السبب / بيان الحركة *</label><textarea id="vpc-stock-reason" placeholder="مثال: استلام فاتورة مورد / صرف لعميل / استخدام ورشة"></textarea></div>
+        <div style="display:flex;gap:8px;"><button class="btn btn-primary" style="flex:2" onclick="vpcSaveStockMove()">تأكيد الحركة</button><button class="btn btn-secondary" onclick="vpcCloseStockMove()">إلغاء</button></div>
+      </div>`;
+    document.body.appendChild(modal);
+  }
+
+  window.vpcOpenStockMove = function (partId, type) {
+    const permission = type === 'receive' ? 'inventoryReceive' : 'inventoryIssue';
+    if (!isOwner() && !window.hasPermission(permission)) {
+      showToast('ليس لديك صلاحية تنفيذ حركة المخزون المطلوبة.', true);
+      return;
+    }
+    const part = db.parts.find(p => p.id === partId);
+    if (!part) return;
+    vpcEnsureStockModal();
+    document.getElementById('vpc-stock-part-id').value = part.id;
+    document.getElementById('vpc-stock-move-type').value = type;
+    document.getElementById('vpc-stock-part-name').value = part.name;
+    document.getElementById('vpc-stock-qty').value = 1;
+    document.getElementById('vpc-stock-reason').value = '';
+    document.getElementById('vpc-stock-move-title').textContent = type === 'receive' ? 'تسجيل كمية واردة' : 'صرف قطع غيار يدوي';
+    document.getElementById('vpc-stock-move-modal').classList.add('open');
+  };
+
+  window.vpcCloseStockMove = function () {
+    const modal = document.getElementById('vpc-stock-move-modal');
+    if (modal) modal.classList.remove('open');
+  };
+
+  window.vpcSaveStockMove = function () {
+    const partId = document.getElementById('vpc-stock-part-id').value;
+    const type = document.getElementById('vpc-stock-move-type').value;
+    const qty = Math.floor(Number(document.getElementById('vpc-stock-qty').value));
+    const reason = document.getElementById('vpc-stock-reason').value.trim();
+    const part = db.parts.find(p => p.id === partId);
+    if (!part || !Number.isFinite(qty) || qty < 1 || !reason) {
+      showToast('أدخل كمية صحيحة وسببًا واضحًا للحركة.', true);
+      return;
+    }
+    if (type === 'receive' && !isOwner() && !window.hasPermission('inventoryReceive')) return;
+    if (type === 'issue' && !isOwner() && !window.hasPermission('inventoryIssue')) return;
+    if (type === 'issue' && part.qty < qty) {
+      showToast(`الكمية غير كافية. المتاح: ${part.qty}`, true);
+      return;
+    }
+    if (type === 'receive') part.qty += qty;
+    else if (type === 'issue') part.qty -= qty;
+    else return;
+    recordStockMovement(partId, type, qty, reason);
+    saveDB();
+    vpcCloseStockMove();
+    showToast(type === 'receive' ? 'تم تسجيل الكمية الواردة' : 'تم صرف القطع وتسجيل الحركة');
+  };
+
+  // Employee can add a new item but cannot set stock quantity or edit either price.
+  openPartModal = function (partId = null) {
+    if (partId && !isOwner()) {
+      showToast('تعديل بيانات وأسعار الأصناف متاح للمهندس المسؤول فقط.', true);
+      return;
+    }
+    if (!isOwner() && !window.hasPermission('inventoryAdd')) {
+      showToast('ليس لديك صلاحية إضافة أصناف للمخزون.', true);
+      return;
+    }
+    document.getElementById('partModal').classList.add('open');
+    const costField = document.getElementById('part-cost');
+    const priceField = document.getElementById('part-price');
+    const qtyField = document.getElementById('part-qty');
+    if (partId) {
+      const part = db.parts.find(p => p.id === partId);
+      if (!part) return;
+      document.getElementById('partModalTitle').textContent = 'تعديل بيانات قطعة';
+      document.getElementById('part-id').value = part.id;
+      document.getElementById('part-name').value = part.name;
+      document.getElementById('part-sku').value = part.sku || '';
+      document.getElementById('part-category').value = part.category || 'أخرى';
+      qtyField.value = part.qty;
+      document.getElementById('part-min').value = part.minQty || 0;
+      costField.value = part.cost || 0;
+      priceField.value = part.price || 0;
+      document.getElementById('part-location').value = part.location || '';
+    } else {
+      document.getElementById('partModalTitle').textContent = 'إضافة صنف جديد للمخزون';
+      document.getElementById('part-id').value = '';
+      document.getElementById('part-name').value = '';
+      document.getElementById('part-sku').value = 'PRT-' + (db.parts.length + 101);
+      qtyField.value = isOwner() ? 0 : 0;
+      document.getElementById('part-min').value = 2;
+      costField.value = '0.00';
+      priceField.value = '0.00';
+      document.getElementById('part-location').value = '';
+    }
+    const employee = !isOwner();
+    [costField, priceField].forEach(field => {
+      if (field) {
+        field.disabled = employee;
+        field.closest('.form-group').style.display = employee ? 'none' : '';
+      }
+    });
+    qtyField.disabled = employee;
+    if (employee) qtyField.value = 0;
+  };
+
+  savePart = function () {
+    const id = document.getElementById('part-id').value;
+    const employee = !isOwner();
+    if (employee && (!window.hasPermission('inventoryAdd') || id)) {
+      showToast('يمكنك إضافة صنف جديد فقط، ولا يمكنك تعديل صنف موجود.', true);
+      return;
+    }
+    const name = document.getElementById('part-name').value.trim();
+    const sku = document.getElementById('part-sku').value.trim();
+    const category = document.getElementById('part-category').value;
+    const qty = employee ? 0 : Math.max(0, Math.floor(Number(document.getElementById('part-qty').value) || 0));
+    const minQty = Math.max(0, Math.floor(Number(document.getElementById('part-min').value) || 0));
+    const cost = employee ? 0 : Math.max(0, Number(document.getElementById('part-cost').value) || 0);
+    const price = employee ? 0 : Math.max(0, Number(document.getElementById('part-price').value) || 0);
+    const location = document.getElementById('part-location').value.trim();
+    if (!name) { showToast('يرجى إدخال اسم القطعة.', true); return; }
+    if (id) {
+      if (!isOwner()) return;
+      const part = db.parts.find(p => p.id === id);
+      if (!part) return;
+      const oldQty = Number(part.qty) || 0;
+      Object.assign(part, { name, sku, category, qty, minQty, cost, price, location });
+      if (qty > oldQty) recordStockMovement(id, 'receive', qty - oldQty, 'تعديل رصيد افتتاحي بواسطة المهندس المسؤول');
+      else if (qty < oldQty) recordStockMovement(id, 'adjustment', oldQty - qty, 'تسوية مخزون بواسطة المهندس المسؤول');
+      addLog(`تعديل بيانات قطعة في المخزون: ${name}`);
+    } else {
+      const newPart = { id: 'prt-' + Date.now(), name, sku, category, qty, minQty, cost, price, location };
+      db.parts.unshift(newPart);
+      addLog(`إضافة صنف جديد للمخزون: ${name}`);
+      if (qty > 0) recordStockMovement(newPart.id, 'receive', qty, 'رصيد افتتاحي عند إضافة الصنف');
+    }
+    saveDB();
+    closePartModal();
+    showToast('تم حفظ بيانات الصنف في المخزون.');
+  };
+
+  adjustPartQty = function (id, delta) {
+    if (!isOwner()) { showToast('التسويات اليدوية متاحة للمهندس المسؤول فقط.', true); return; }
+    const part = db.parts.find(p => p.id === id);
+    if (!part) return;
+    const reason = prompt('اكتب سبب تسوية الكمية:');
+    if (!reason || !reason.trim()) { showToast('يجب تسجيل سبب التسوية.', true); return; }
+    const amount = Math.abs(Number(delta) || 0);
+    if (!amount) return;
+    if (delta < 0 && part.qty < amount) { showToast('الكمية المتاحة لا تسمح بهذه التسوية.', true); return; }
+    part.qty += delta;
+    recordStockMovement(id, delta > 0 ? 'receive' : 'adjustment', amount, reason.trim());
+    saveDB();
+  };
+
+  deletePart = function (id) {
+    if (!isOwner()) { showToast('حذف الأصناف متاح للمهندس المسؤول فقط.', true); return; }
+    const part = db.parts.find(p => p.id === id);
+    if (!part || !confirm('حذف هذا الصنف نهائيًا؟ يفضل عدم الحذف إذا كانت له حركات سابقة.')) return;
+    if ((db.movements || []).some(m => m.partId === id)) {
+      showToast('لا يمكن حذف صنف له حركات مخزون مسجلة. يمكنك ترك رصيده صفرًا بدلًا من حذفه.', true);
+      return;
+    }
+    db.parts = db.parts.filter(p => p.id !== id);
+    addLog(`حذف صنف من المخزون: ${part.name}`);
+    saveDB();
+  };
+
+  renderParts = function () {
+    const search = (document.getElementById('search-parts')?.value || '').toLowerCase();
+    const filtered = (db.parts || []).filter(part => [part.name, part.sku, part.category, part.location]
+      .some(value => String(value || '').toLowerCase().includes(search)));
+    const host = document.getElementById('parts-list');
+    if (!host) return;
+    if (!filtered.length) {
+      host.innerHTML = '<p style="text-align:center;color:var(--text-muted);padding:20px;">لا توجد أصناف مطابقة.</p>';
+      return;
+    }
+    host.innerHTML = filtered.map(part => {
+      const low = Number(part.qty) <= Number(part.minQty);
+      const actions = [];
+      if (isOwner() || window.hasPermission('inventoryReceive')) actions.push(`<button class="btn btn-secondary btn-sm" onclick="vpcOpenStockMove('${vpcEsc(part.id)}','receive')">+ وارد</button>`);
+      if (isOwner() || window.hasPermission('inventoryIssue')) actions.push(`<button class="btn btn-secondary btn-sm" onclick="vpcOpenStockMove('${vpcEsc(part.id)}','issue')">− صرف</button>`);
+      if (isOwner()) {
+        actions.push(`<button class="btn btn-secondary btn-sm" onclick="openPartModal('${vpcEsc(part.id)}')">تعديل</button>`);
+        actions.push(`<button class="btn btn-danger btn-sm" onclick="deletePart('${vpcEsc(part.id)}')">حذف</button>`);
+      }
+      return `<div class="item-card">
+        <div class="item-top"><div><strong>${vpcEsc(part.name)}</strong><span style="font-size:12px;color:var(--teal);margin-right:6px;">[${vpcEsc(part.sku)}]</span>
+        <div style="font-size:12px;color:var(--text-muted);">${vpcEsc(part.category)} ${part.location ? '| الرف: ' + vpcEsc(part.location) : ''}</div></div>
+        ${low ? '<span class="badge badge-low">نواقص</span>' : '<span class="badge badge-done">متوفر</span>'}</div>
+        <div class="item-meta">الكمية المتاحة: <strong style="color:#fff;font-size:14px;">${Number(part.qty) || 0}</strong> (حد الطلب: ${Number(part.minQty) || 0}) |
+        ${isOwner() ? `التكلفة: ${Number(part.cost || 0).toFixed(2)} ج.م | ` : ''}سعر البيع: <strong style="color:var(--teal);">${Number(part.price || 0).toFixed(2)} ج.م</strong></div>
+        ${actions.length ? `<div class="item-actions">${actions.join('')}</div>` : ''}
+      </div>`;
+    }).join('');
+  };
+
+  function vpcEnsureMovementHistory() {
+    const section = document.getElementById('sec-parts');
+    if (!section || document.getElementById('vpc-stock-history-card')) return;
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.id = 'vpc-stock-history-card';
+    card.innerHTML = `<div class="card-header"><h2>سجل حركات المخزون</h2><span>الوارد والصرف والتسويات</span></div><div id="vpc-stock-history-list"></div>`;
+    section.appendChild(card);
+  }
+
+  window.renderStockMovementHistory = function () {
+    vpcEnsureMovementHistory();
+    const host = document.getElementById('vpc-stock-history-list');
+    if (!host) return;
+    const rows = (db.movements || []).slice(0, 100);
+    if (!rows.length) {
+      host.innerHTML = '<p style="color:var(--text-muted);font-size:12px;">لا توجد حركات مخزون مسجلة بعد.</p>';
+      return;
+    }
+    const typeLabel = { receive: 'وارد', issue: 'صرف', adjustment: 'تسوية', return: 'مرتجع' };
+    host.innerHTML = rows.map(m => `<div style="padding:8px;border-bottom:1px solid var(--border-color);font-size:12px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+      <div><strong style="color:var(--teal);">${vpcEsc(typeLabel[m.type] || m.type)}</strong> – ${vpcEsc(m.partName)} × ${Number(m.qty) || 0}
+      <div style="color:var(--text-muted);">السبب: ${vpcEsc(m.reason)} | بواسطة: ${vpcEsc(m.user)}</div></div>
+      <span style="color:var(--text-muted);">${vpcEsc(m.time)}</span></div>`).join('');
+  };
+
+  renderOrderCard = function (order) {
+    const partsText = (order.installedParts || []).length
+      ? order.installedParts.map(part => `${vpcEsc(part.name)} (×${Number(part.qty) || 0})`).join('، ')
+      : 'لا توجد قطع مسجلة';
+    const statusLabels = { open: 'مفتوح / فحص', progress: 'جاري الإصلاح', done: 'تم الإصلاح / جاهز للتسليم' };
+    const statusClass = order.status === 'done' ? 'badge-done' : (order.status === 'progress' ? 'badge-progress' : 'badge-open');
+    return `<div class="item-card"><div class="item-top"><div>
+      <strong style="color:var(--teal);font-size:15px;">${vpcEsc(order.orderNumber)}</strong> – <strong>${vpcEsc(order.customer)}</strong> (${vpcEsc(order.phone)})
+      <div style="font-size:13px;color:#fff;margin-top:2px;">🛴 ${vpcEsc(order.model)} ${order.serial ? '| S/N: ' + vpcEsc(order.serial) : ''}</div>
+      </div><span class="badge ${statusClass}">${vpcEsc(statusLabels[order.status] || order.status)}</span></div>
+      <div class="item-meta"><div><strong>الشكوى:</strong> ${vpcEsc(order.complaint)}</div>
+      <div><strong>الملحقات المستلمة:</strong> ${(order.accessories || []).map(vpcEsc).join('، ') || 'لا يوجد'}</div>
+      ${order.takenParts ? `<div><strong>قطع أخدها العميل:</strong> ${vpcEsc(order.takenParts)}</div>` : ''}
+      ${order.requestedParts ? `<div><strong>قطع يريدها العميل:</strong> ${vpcEsc(order.requestedParts)}</div>` : ''}
+      <div><strong>قطع الصيانة المسجلة:</strong> ${partsText}</div>
+      ${isOwner() && order.techNotes ? `<div><strong>تقرير الفحص الفني:</strong> ${vpcEsc(order.techNotes)}</div>` : ''}
+      <div><strong>المهندس المسؤول:</strong> ${vpcEsc(order.tech || 'eng. mohamed')} | <strong>استقبله:</strong> ${vpcEsc(order.createdBy || '-')} | <strong>موعد التسليم:</strong> ${vpcEsc(order.dueDate || '-')}</div>
+      ${isOwner() ? `<div><strong>الإجمالي:</strong> ${calcOrderTotal(order).toFixed(2)} ج.م</div>` : ''}</div>
+      <div class="item-actions">
+      ${isOwner() ? `<select onchange="updateOrderStatus('${vpcEsc(order.id)}',this.value)" style="width:auto;padding:5px 8px;font-size:12px;">
+        <option value="open" ${order.status === 'open' ? 'selected' : ''}>مفتوح / فحص</option><option value="progress" ${order.status === 'progress' ? 'selected' : ''}>جاري الإصلاح</option><option value="done" ${order.status === 'done' ? 'selected' : ''}>تم الإصلاح / جاهز</option></select>
+        <button class="btn btn-secondary btn-sm" onclick="openEditOrderModal('${vpcEsc(order.id)}')">🛠 الفحص والصيانة</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteOrder('${vpcEsc(order.id)}')">حذف</button>` : ''}
+      <button class="btn btn-primary btn-sm" onclick="openReceipt('${vpcEsc(order.id)}')">🖨 إيصال / PDF</button>
+      </div></div>`;
+  };
+
+  // Employees can only view orders if assigned the relevant permission.
+  const vpcOriginalRenderOrders = renderOrders;
+  renderOrders = function () {
+    if (!isOwner() && !window.hasPermission('ordersView') && !window.hasPermission('reception')) {
+      const host = document.getElementById('orders-list');
+      if (host) host.innerHTML = '<p style="text-align:center;color:var(--text-muted);padding:20px;">ليس لديك صلاحية عرض أوامر العمل.</p>';
+      return;
+    }
+    vpcOriginalRenderOrders();
+  };
+
+  const vpcOriginalRefreshAllUI = refreshAllUI;
+  refreshAllUI = function () {
+    vpcOriginalRefreshAllUI();
+    vpcApplyAccessUI();
+    renderStockMovementHistory();
+    renderUsersList();
+  };
+
+  // Keep the new movement ledger included when a JSON backup is restored.
+  importBackup = function (event) {
+    if (!isOwner()) return;
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function (e) {
+      try {
+        const imported = JSON.parse(e.target.result);
+        if (!imported || !Array.isArray(imported.orders) || !Array.isArray(imported.parts)) {
+          showToast('ملف النسخة الاحتياطية غير صالح!', true);
+          return;
+        }
+        db.orders = imported.orders;
+        db.parts = imported.parts;
+        if (Array.isArray(imported.users) && imported.users.length) db.users = imported.users;
+        if (Array.isArray(imported.logs)) db.logs = imported.logs;
+        db.movements = Array.isArray(imported.movements) ? imported.movements : [];
+        if (imported.settings) db.settings = { ...db.settings, ...imported.settings };
+        addLog('استيراد نسخة احتياطية JSON مع سجل حركات المخزون');
+        saveDB();
+        showToast('تمت استعادة البيانات وسجل حركات المخزون بنجاح');
+      } catch (error) {
+        showToast('تعذّر قراءة ملف النسخة الاحتياطية!', true);
+      } finally {
+        event.target.value = '';
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  // Initial UI setup after the existing application has loaded.
+  function vpcInitAddon() {
+    if (!Array.isArray(db.movements)) db.movements = [];
+    vpcEnsureMovementHistory();
+    renderStockMovementHistory();
+    if (document.getElementById('new-staff-role')) {
+      const roleSelect = document.getElementById('new-staff-role');
+      roleSelect.value = 'staff';
+      roleSelect.disabled = true;
+      roleSelect.title = 'الحسابات الجديدة تُنشأ كموظفين، وصلاحياتها يحددها المهندس المسؤول.';
+    }
+    if (currentUser) vpcApplyAccessUI();
+    if (typeof refreshAllUI === 'function' && currentUser) refreshAllUI();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', vpcInitAddon);
+  else vpcInitAddon();
 })();
 
 </script>
