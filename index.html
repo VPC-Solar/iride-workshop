@@ -2295,7 +2295,7 @@
     if (tab === 'reception') return window.hasPermission('reception');
     if (tab === 'orders') return window.hasPermission('ordersView') || window.hasPermission('reception');
     if (tab === 'parts') return vpcCanOpenInventory();
-    if (tab === 'labor') return isOwner();
+    if (tab === 'labor') return true; // قائمة المصنعية متاحة لجميع الحسابات
     return false;
   }
 
@@ -2338,8 +2338,9 @@
 
     const receptionLabor = document.getElementById('rec-labor-cost');
     if (receptionLabor && receptionLabor.closest('.form-group')) {
-      receptionLabor.closest('.form-group').style.display = isOwner() ? '' : 'none';
-      if (!isOwner()) receptionLabor.value = '0';
+      receptionLabor.closest('.form-group').style.display = '';
+      receptionLabor.readOnly = false;
+      receptionLabor.title = 'المصنعية متاحة لجميع الموظفين وفق قائمة الأسعار المعتمدة.';
     }
 
     const dashboardOrders = document.getElementById('dashboard-recent-orders');
@@ -2437,7 +2438,7 @@
     const selectedParts = isOwner() ? JSON.parse(JSON.stringify(receptionParts || [])) : [];
     if (!isOwner()) receptionParts = [];
     const oldCount = db.orders.length;
-    if (!isOwner()) document.getElementById('rec-labor-cost').value = '0';
+    // Keep the labor amount entered from the approved labor list for reception staff too.
     vpcOriginalCreateWorkOrder();
     if (db.orders.length > oldCount) {
       const createdOrder = db.orders[0];
