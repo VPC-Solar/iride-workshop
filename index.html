@@ -1072,6 +1072,7 @@
       db.users = (Array.isArray(parsed.users) && parsed.users.length) ? parsed.users : db.users;
       db.logs = Array.isArray(parsed.logs) ? parsed.logs : [];
       db.settings = { ...db.settings, ...(parsed.settings || {}) };
+      db.batteryTests = Array.isArray(parsed.batteryTests) ? parsed.batteryTests : (db.batteryTests || []);
       document.getElementById('set-branch').value = db.settings.branch;
       document.getElementById('set-phone').value = db.settings.phone;
       populateLoginUsers();
@@ -2862,6 +2863,7 @@
         if (Array.isArray(imported.users) && imported.users.length) db.users = imported.users;
         if (Array.isArray(imported.logs)) db.logs = imported.logs;
         db.movements = Array.isArray(imported.movements) ? imported.movements : [];
+        db.batteryTests = Array.isArray(imported.batteryTests) ? imported.batteryTests : [];
         if (imported.settings) db.settings = { ...db.settings, ...imported.settings };
         addLog('استيراد نسخة احتياطية JSON مع سجل حركات المخزون');
         saveDB();
@@ -2892,6 +2894,142 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', vpcInitAddon);
   else vpcInitAddon();
+})();
+
+</script>
+<script>
+/* ================================================================
+   I RIDE BIKE STORE – BATTERY ANALYZER ADD-ON V1.0
+   Isolated append-only module. Existing workshop features are untouched.
+   ================================================================ */
+(function () {
+  'use strict';
+  const voltages = [12, 24, 36, 48, 60, 72];
+  const packSeries = {
+    lead:   {12:1, 24:2, 36:3, 48:4, 60:5, 72:6},
+    liion:  {12:3, 24:7, 36:10,48:13,60:16,72:20},
+    lifepo4:{12:4, 24:8, 36:12,48:16,60:20,72:24}
+  };
+  // Resting open-circuit voltage curves. These are approximate workshop references, not universal calibrations.
+  const curves = {
+    lead: [
+      [0,11.35],[10,11.51],[20,11.66],[30,11.81],[40,11.96],[50,12.10],
+      [60,12.27],[70,12.37],[80,12.50],[90,12.62],[100,12.73]
+    ],
+    liion: [
+      [0,3.00],[5,3.30],[10,3.50],[20,3.60],[30,3.65],[40,3.70],
+      [50,3.75],[60,3.80],[70,3.90],[80,4.00],[90,4.10],[100,4.20]
+    ],
+    lifepo4: [
+      [0,2.50],[5,3.00],[10,3.10],[20,3.20],[30,3.22],[40,3.25],
+      [50,3.27],[60,3.29],[70,3.30],[80,3.32],[90,3.35],[100,3.40]
+    ]
+  };
+  const names = {lead:'رصاص جاف Lead Acid',liion:'ليثيوم عادي Li-ion',lifepo4:'ليثيوم فوسفات LiFePO4'};
+  const $ = id => document.getElementById(id);
+  const num = v => Number(v);
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  function styles() {
+    if ($('ira-battery-style')) return;
+    const st=document.createElement('style'); st.id='ira-battery-style';
+    st.textContent=`#sec-battery .ira-result{border:1px solid var(--border-color);background:var(--bg-input);border-radius:13px;padding:16px;margin-top:14px}#sec-battery .ira-percent{font-size:36px;font-weight:900;color:var(--teal);line-height:1.2}#sec-battery .ira-meter{height:12px;background:#203541;border-radius:20px;overflow:hidden;margin:10px 0}#sec-battery .ira-meter>span{display:block;height:100%;background:var(--teal);width:0;transition:width .2s}#sec-battery .ira-note{font-size:12px;line-height:1.8;color:var(--text-muted)}#sec-battery .ira-table{width:100%;border-collapse:collapse;font-size:12px}#sec-battery .ira-table td,#sec-battery .ira-table th{padding:8px;border-bottom:1px solid var(--border-color);text-align:right}#sec-battery .ira-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#sec-battery .ira-history{padding:10px 0;border-bottom:1px solid var(--border-color);font-size:12px;line-height:1.8}`;
+    document.head.appendChild(st);
+  }
+  function addSection() {
+    const nav=document.querySelector('nav.bottom-nav');
+    if (!nav || $('sec-battery')) return;
+    const btn=document.createElement('button'); btn.className='nav-btn'; btn.dataset.tab='battery';
+    btn.innerHTML='<span>🔋</span><span>فحص البطارية</span>';
+    btn.addEventListener('click',()=>switchTab('battery'));
+    nav.appendChild(btn);
+    const sec=document.createElement('section'); sec.id='sec-battery'; sec.className='section';
+    sec.innerHTML=`
+      <div class="card">
+        <div class="card-header"><h2>محلل البطاريات Battery Analyzer</h2><span>I Ride Bike Store</span></div>
+        <p class="ira-note">أدخل نوع الكيمياء والجهد الاسمي والسعة وقراءة الأفوميتر بعد فصل الشاحن والحمل واستقرار الجهد. النتيجة تقدير تقريبي لحالة الشحن وليست اختباراً لصحة البطارية أو سعتها الفعلية.</p>
+        <div class="grid-2" style="margin-top:14px">
+          <div class="form-group"><label>نوع البطارية</label><select id="ira-chem"><option value="liion">ليثيوم عادي Li-ion</option><option value="lead">رصاص جاف Lead Acid</option><option value="lifepo4">ليثيوم فوسفات LiFePO4</option></select></div>
+          <div class="form-group"><label>الجهد الاسمي للنظام</label><select id="ira-nominal">${voltages.map(v=>`<option value="${v}">${v}V</option>`).join('')}</select></div>
+          <div class="form-group"><label>سعة البطارية (Ah)</label><input id="ira-ah" type="number" min="0.1" step="0.1" placeholder="مثال: 20"></div>
+          <div class="form-group"><label>الفولت المقاس بالأفوميتر (V)</label><input id="ira-volts" type="number" min="0" step="0.01" placeholder="مثال: 65.00"></div>
+          <div class="form-group"><label>اسم العميل (اختياري)</label><input id="ira-customer" placeholder="اسم العميل"></div>
+          <div class="form-group"><label>رقم أمر العمل (اختياري)</label><select id="ira-order"><option value="">بدون ربط بأمر عمل</option></select></div>
+        </div>
+        <div class="ira-actions"><button class="btn btn-primary" id="ira-calculate">احسب نسبة الشحن</button><button class="btn btn-secondary" id="ira-reset">مسح الحقول</button></div>
+        <div id="ira-result"></div>
+      </div>
+      <div class="card"><div class="card-header"><h2>سجل فحوصات البطاريات</h2><span>آخر 50 فحصاً</span></div><div id="ira-history"></div></div>
+    `;
+    document.querySelector('.container').appendChild(sec);
+    $('ira-calculate').addEventListener('click',calculate);
+    $('ira-reset').addEventListener('click',()=>{['ira-ah','ira-volts','ira-customer'].forEach(id=>$(id).value='');$('ira-result').innerHTML='';});
+    $('ira-chem').addEventListener('change',()=>{$('ira-result').innerHTML='';});
+    $('ira-nominal').addEventListener('change',()=>{$('ira-result').innerHTML='';});
+  }
+  function interpolate(points, value) {
+    if(value<=points[0][1]) return points[0][0];
+    if(value>=points[points.length-1][1]) return points[points.length-1][0];
+    for(let i=1;i<points.length;i++){
+      const [p0,v0]=points[i-1], [p1,v1]=points[i];
+      if(value<=v1) return p0+(value-v0)*(p1-p0)/(v1-v0);
+    }
+    return 0;
+  }
+  function inverseVoltage(soc, points) {
+    if(soc<=points[0][0]) return points[0][1];
+    if(soc>=points[points.length-1][0]) return points[points.length-1][1];
+    for(let i=1;i<points.length;i++){
+      const [p0,v0]=points[i-1], [p1,v1]=points[i];
+      if(soc<=p1) return v0+(soc-p0)*(v1-v0)/(p1-p0);
+    }
+    return 0;
+  }
+  function getOrderLabel(id){const o=(db?.orders||[]).find(x=>x.id===id);return o?`${o.orderNumber} – ${o.customer}`:'';}
+  function refreshOrders(){const sel=$('ira-order');if(!sel)return;const old=sel.value;sel.innerHTML='<option value="">بدون ربط بأمر عمل</option>'+(db?.orders||[]).map(o=>`<option value="${esc(o.id)}">${esc(o.orderNumber)} – ${esc(o.customer)} – ${esc(o.model)}</option>`).join('');if([...sel.options].some(o=>o.value===old))sel.value=old;}
+  function calculate(){
+    const chem=$('ira-chem').value, nominal=num($('ira-nominal').value), ah=num($('ira-ah').value), measured=num($('ira-volts').value);
+    if(!Number.isFinite(ah)||ah<=0||!Number.isFinite(measured)||measured<=0){showToast('أدخل سعة Ah وقراءة فولت صحيحتين.',true);return;}
+    const series=packSeries[chem][nominal], perCell=measured/series, soc=Math.max(0,Math.min(100,interpolate(curves[chem],perCell)));
+    const nominalActual=chem==='lead'?nominal:(chem==='liion'?series*3.6:series*3.2);
+    const remainingAh=ah*soc/100, remainingWh=nominalActual*ah*soc/100;
+    const confidence=chem==='lifepo4'?'منخفضة إلى متوسطة؛ منحنى الجهد مسطح جداً':(chem==='lead'?'متوسطة؛ بشرط الاستقرار ودرجة حرارة مناسبة':'متوسطة؛ تختلف حسب الخلايا ومعدل التفريغ');
+    let state=soc>=80?'شحن مرتفع':soc>=50?'شحن متوسط':soc>=20?'شحن منخفض':'شحن منخفض جداً';
+    const fullRef=inverseVoltage(100,curves[chem])*series;
+    const lowRef=inverseVoltage(10,curves[chem])*series;
+    const orderId=$('ira-order').value;
+    const result={id:'bat-'+Date.now(),time:new Date().toLocaleString('ar-EG'),customer:$('ira-customer').value.trim(),orderId,orderLabel:getOrderLabel(orderId),chemistry:chem,chemistryName:names[chem],nominalVoltage:nominal,series,capacityAh:ah,measuredVoltage:measured,cellVoltage:perCell,soc:Number(soc.toFixed(1)),remainingAh:Number(remainingAh.toFixed(2)),remainingWh:Number(remainingWh.toFixed(0)),state,confidence,user:currentUser?.name||'غير معروف'};
+    $('ira-result').innerHTML=`<div class="ira-result"><div style="display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap"><div><div class="ira-percent">${result.soc.toFixed(1)}%</div><strong>${state}</strong></div><div style="text-align:left;font-size:12px;color:var(--text-muted)">قراءة البطارية<br><strong style="font-size:20px;color:var(--text-main)">${measured.toFixed(2)} V</strong></div></div><div class="ira-meter"><span style="width:${result.soc}%"></span></div><table class="ira-table"><tr><th>نوع البطارية</th><td>${names[chem]}</td></tr><tr><th>التكوين التقريبي</th><td>${series}S</td></tr><tr><th>فولت الخلية الواحدة</th><td>${perCell.toFixed(3)} V</td></tr><tr><th>السعة الاسمية</th><td>${ah.toFixed(1)} Ah</td></tr><tr><th>الشحنة المتبقية تقديرياً</th><td>${remainingAh.toFixed(2)} Ah</td></tr><tr><th>الطاقة المتبقية تقديرياً</th><td>${remainingWh.toFixed(0)} Wh</td></tr><tr><th>موثوقية التقدير</th><td>${confidence}</td></tr></table><p class="ira-note" style="margin-top:10px">جهد مرجعي تقريبي عند 100%: ${fullRef.toFixed(2)}V. جهد مرجعي تقريبي عند 10%: ${lowRef.toFixed(2)}V. هذه القيم لا تغني عن مواصفات مصنع البطارية أو اختبار السعة تحت حمل مضبوط.</p><div class="ira-actions"><button class="btn btn-primary" id="ira-save">حفظ الفحص</button><button class="btn btn-secondary" id="ira-print">طباعة التقرير</button></div></div>`;
+    $('ira-save').addEventListener('click',()=>saveResult(result));
+    $('ira-print').addEventListener('click',()=>printResult(result));
+  }
+  function saveResult(r){
+    if(typeof db === 'undefined'){showToast('قاعدة بيانات النظام غير متاحة.',true);return;}
+    if(!Array.isArray(db.batteryTests))db.batteryTests=[];
+    if(db.batteryTests.some(x=>x.id===r.id)){showToast('الفحص محفوظ بالفعل.');return;}
+    db.batteryTests.unshift(r);db.batteryTests=db.batteryTests.slice(0,500);
+    if(typeof addLog==='function')addLog(`حفظ فحص بطارية ${r.nominalVoltage}V – ${r.soc}%`);
+    if(typeof saveDB==='function')saveDB();
+    renderHistory();showToast('تم حفظ فحص البطارية في سجل الورشة.');
+  }
+  function printResult(r){
+    const w=window.open('','_blank');if(!w){showToast('اسمح بالنوافذ المنبثقة للطباعة.',true);return;}
+    w.document.write(`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>I Ride – تقرير فحص البطارية</title><style>body{font-family:Tahoma,Arial;padding:28px;color:#17212b}h1{color:#087f75}table{width:100%;border-collapse:collapse;margin:20px 0}td,th{border:1px solid #bbb;padding:10px;text-align:right} .big{font-size:32px;color:#087f75;font-weight:bold}.note{line-height:1.9;font-size:12px;color:#444}</style><body><h1>I RIDE BIKE STORE</h1><h2>تقرير فحص البطارية – Battery Analyzer</h2><div class="big">${r.soc}%</div><p>${esc(r.state)}</p><table><tr><th>العميل</th><td>${esc(r.customer||'-')}</td></tr><tr><th>أمر العمل</th><td>${esc(r.orderLabel||'-')}</td></tr><tr><th>نوع البطارية</th><td>${esc(r.chemistryName)}</td></tr><tr><th>الجهد الاسمي</th><td>${r.nominalVoltage}V</td></tr><tr><th>التكوين</th><td>${r.series}S</td></tr><tr><th>السعة</th><td>${r.capacityAh}Ah</td></tr><tr><th>الفولت المقاس</th><td>${r.measuredVoltage.toFixed(2)}V</td></tr><tr><th>فولت الخلية</th><td>${r.cellVoltage.toFixed(3)}V</td></tr><tr><th>الشحنة المتبقية تقديرياً</th><td>${r.remainingAh}Ah</td></tr><tr><th>الطاقة المتبقية تقديرياً</th><td>${r.remainingWh}Wh</td></tr><tr><th>تاريخ الفحص</th><td>${esc(r.time)}</td></tr><tr><th>الفني</th><td>${esc(r.user)}</td></tr></table><p class="note">تنبيه فني: نسبة الشحن تقديرية اعتماداً على جهد الدائرة المفتوحة بعد استقرار البطارية. لا تمثل اختباراً لصحة البطارية أو سعتها الفعلية. يجب التأكد من الكيمياء وعدد الخلايا الفعلي ومواصفات الشركة المصنعة. لا ينطبق هذا التقرير على قياس الجهد أثناء الحمل أو أثناء الشحن.</p><script>window.print()<\/script>
+</body></html>`);w.document.close();
+  }
+  function renderHistory(){
+    const host=$('ira-history');if(!host)return;const rows=(db?.batteryTests||[]).slice(0,50);
+    if(!rows.length){host.innerHTML='<p class="ira-note">لا توجد فحوصات محفوظة حتى الآن.</p>';return;}
+    host.innerHTML=rows.map(r=>`<div class="ira-history"><strong style="color:var(--teal)">${esc(r.soc)}% – ${esc(r.nominalVoltage)}V ${esc(r.chemistryName)}</strong><br>القراءة: ${esc(r.measuredVoltage)}V | السعة: ${esc(r.capacityAh)}Ah | العميل: ${esc(r.customer||'-')}<br><span style="color:var(--text-muted)">${esc(r.time)} – ${esc(r.user)}</span><div class="ira-actions"><button class="btn btn-secondary btn-sm" data-print-bat="${esc(r.id)}">طباعة</button></div></div>`).join('');
+    host.querySelectorAll('[data-print-bat]').forEach(b=>b.addEventListener('click',()=>{const r=rows.find(x=>x.id===b.dataset.printBat);if(r)printResult(r);}));
+  }
+  function init(){
+    if(!document.querySelector('.container')||!document.querySelector('nav.bottom-nav'))return;
+    styles();addSection();if(!Array.isArray(db.batteryTests))db.batteryTests=[];refreshOrders();renderHistory();
+    const oldRefresh=window.refreshAllUI;
+    if(typeof oldRefresh==='function'&&!oldRefresh.__iraBatteryWrapped){const wrapped=function(){oldRefresh.apply(this,arguments);refreshOrders();renderHistory();};wrapped.__iraBatteryWrapped=true;window.refreshAllUI=wrapped;}
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })();
 
 </script>
